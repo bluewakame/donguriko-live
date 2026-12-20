@@ -98,9 +98,13 @@
     "fillers": {}
   },
   "tts": {
-    "engine": "irodori-gradio",
+    "engine": "chibi",
     "endpoint": "http://127.0.0.1:7861",
     "timeoutMs": 300000,
+    "chibi": {
+      "voice": "mio",
+      "speed": 1
+    },
     "gradio": {
       "checkpoint": "Aratako/Irodori-TTS-600M-v3-VoiceDesign",
       "modelDevice": "cpu",

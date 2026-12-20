@@ -1,32 +1,81 @@
 # YouTube Gemma Local TTS Live Bot
 
-わんコメ（YouTube）とTikTok LIVEからコメントを受け取り、ローカルのOllama/Gemmaで返答を作り、irodori-TTS（Gradio版）で読み上げ、OBSへどんぐりこのLive2Dモデルを表示する配信ボットです。読み上げ音声の音量に合わせて口が動きます。YouTube Data APIは使わない構成です。
+わんコメ（YouTube）とTikTok LIVEからコメントを受け取り、ローカルのOllama/Gemmaで返答を作り、読み上げて、OBSへどんぐりこのLive2Dモデルを表示する配信ボットです。読み上げ音声の音量に合わせて口が動きます。YouTube Data APIは使わない構成です。
+
+既定の音声エンジンは [chibi-tts](https://github.com/simulacra-inc/chibi-tts)（npm パッケージ `chibi-runtime`）です。CPU と WebAssembly だけで日本語を読み上げ、GPU も API キーもいりません。これまでの Irodori-TTS も設定で選べます。
 
 ## 必要なもの
 
-- Node.js 20以上
+- Node.js 22以上（既定の chibi-tts を使う場合。Irodori-TTS だけなら Node.js 20以上でも動きます）
 - OBS Studio
 - Ollama
 - Gemma系モデル
-- irodori-TTS（`%USERPROFILE%\Irodori-TTS` に配置し、`.venv` を作成済みであること）
 - わんコメ（YouTubeのコメント取得用）
+- Irodori-TTS を使う場合のみ：`%USERPROFILE%\Irodori-TTS` に配置し、`.venv` を作成済みであること
 
 ## 初回設定
 
 1. `config.example.json` を `config.json` にコピーします。
-2. OllamaでGemmaモデルを用意します。
+2. このフォルダで `npm install` を実行します（`chibi-runtime` と TikTok 用パッケージが入ります）。起動スクリプトも、足りなければ自動で入れます。
+3. OllamaでGemmaモデルを用意します。
 
 ```powershell
 ollama pull gemma4:e2b
 ```
 
-3. irodori-TTSを用意します。`start-live.bat` を使う場合は自動で起動します（`http://127.0.0.1:7861`）。声を固定したい場合は `config.json` の `tts.gradio.refWav` に参照音声のパスを指定します。GPUを使う場合は `modelDevice` / `codecDevice` を `cuda` にしてください。
-4. わんコメを起動し、WebSocket/API機能を有効にします。
-5. Live2Dモデルは `public/live2d/Donguriko/` に配置済みです（差し替える場合は下の「Live2Dモデル」を参照）。
+4. 音声エンジンを確認します。既定は `tts.engine` が `chibi`、声は `mio` です。初回の読み上げ時（または起動時の準備）に、Hugging Face からモデル約10MBをダウンロードし、`runtime/chibi-models/` に保存します。2回目以降は再ダウンロードしません。
+5. Irodori-TTS を使う場合は、`config.json` の `tts.engine` を `irodori-gradio` にして用意します。`start-live.bat` を使う場合は自動で起動します（`http://127.0.0.1:7861`）。声を固定したい場合は `config.json` の `tts.gradio.refWav` に参照音声のパスを指定します。GPUを使う場合は `modelDevice` / `codecDevice` を `cuda` にしてください。
+6. わんコメを起動し、WebSocket/API機能を有効にします。
+7. Live2Dモデルは `public/live2d/Donguriko/` に配置済みです（差し替える場合は下の「Live2Dモデル」を参照）。
+
+## 音声エンジンの切り替え
+
+`config.json` の `tts.engine` で切り替えます。既存の `config.json` に `irodori-gradio` が書いてある場合は、これまでどおり Irodori-TTS を使います。chibi-tts にするときは `chibi` に書き換えてください。
+
+```json
+"tts": {
+  "engine": "chibi",
+  "chibi": {
+    "voice": "mio",
+    "speed": 1
+  }
+}
+```
+
+| 設定 | 値 | 内容 |
+| --- | --- | --- |
+| `tts.engine` | `chibi`（既定） | chibi-tts。`chibi-tts` とも書けます |
+| `tts.engine` | `irodori-gradio` | これまでの Irodori-TTS（Gradio） |
+| `tts.engine` | `irodori` | Irodori の HTTP API（`/v1/audio/speech`） |
+| `tts.chibi.voice` | `mio`（既定）または `yamato` | chibi-tts の話者 |
+| `tts.chibi.speed` | `1`（0.5〜2.0） | 話す速さ |
+
+環境変数でも切り替えられます。起動スクリプトより優先されます。
+
+| 環境変数 | 例 | 内容 |
+| --- | --- | --- |
+| `TTS_ENGINE` | `chibi` / `irodori-gradio` | 音声エンジン |
+| `CHIBI_VOICE` | `mio` / `yamato` | chibi-tts の話者 |
+
+Irodori-TTS に戻す例:
+
+```json
+"tts": {
+  "engine": "irodori-gradio"
+}
+```
+
+`config.example.json` には Irodori 用の `tts.gradio` 設定も残してあるので、エンジン名を戻すだけで以前の構成に戻せます。声の設定（エンジンや `mio` / `yamato`）を変えると、即答用の音声キャッシュは自動で作り直します。
+
+読み上げ結果は 24kHz・16bit・モノラルの WAV で、これまでの再生・キュー・口パク処理にそのまま渡します。音声だけ確かめる場合は次を実行します（Ollama は不要です）。
+
+```powershell
+npm run test:tts
+```
 
 ## 起動
 
-Windowsでは次のファイルをダブルクリックすると、Ollama/irodori-TTS/わんコメの確認（起動していなければ起動）と配信ボット起動をまとめて行います。
+Windowsでは次のファイルをダブルクリックすると、Ollama/音声エンジン/わんコメの確認（起動していなければ起動）と配信ボット起動をまとめて行います。chibi-tts のときは Irodori-TTS を起動しません。
 
 ```text
 start-live.bat
@@ -46,13 +95,13 @@ node src/app.js
 
 ## Macで動かす
 
-Apple Silicon の Mac でも動きます（M1・メモリ16GBで確認）。ただし声を作る irodori-TTS が Mac の GPU では fp32 しか使えないため、コメントから声が出るまで1分以上かかることがあります。配信の本番より、動作確認や開発に向いています。
+Apple Silicon の Mac でも動きます（M1・メモリ16GBで確認）。既定の chibi-tts は CPU だけで動くので、Mac でもコメントから声が出るまでが短くなります。Irodori-TTS を選んだ場合は、Mac の GPU では fp32 しか使えないため、コメントから声が出るまで1分以上かかることがあります。
 
 ### 用意するもの
 
-1. **Node.js 20以上**
+1. **Node.js 22以上**（chibi-tts を使う場合。Irodori-TTS だけなら 20以上）
 2. **Ollama**：[ollama.com/download](https://ollama.com/download) から入れます。モデルは起動スクリプトが `config.json` の `ollama.model` を見て、なければダウンロードします。メモリ16GBなら `gemma4:e2b` がおすすめです。
-3. **irodori-TTS**：ホームフォルダに v3 を置きます（ボットは v3 の VoiceDesign モデルを使います）。
+3. **音声エンジン**：既定の chibi-tts は `npm install` だけで足ります。初回にモデル約10MBを取ります。Irodori-TTS を使う場合だけ、ホームフォルダに v3 を置きます（ボットは v3 の VoiceDesign モデルを使います）。
 
    ```bash
    cd ~
@@ -70,24 +119,26 @@ Finder で次のファイルをダブルクリックします。ターミナル�
 
 | ファイル | 内容 |
 | --- | --- |
-| `start-live.command` | Ollama・irodori-TTS・わんコメを確認して配信ボットを起動 |
+| `start-live.command` | Ollama・音声エンジン・わんコメを確認して配信ボットを起動 |
 | `start-tiktok.command` | TikTok LIVE のコメントだけで起動（わんコメなし） |
 | `start-test.command` | 配信につながずに動作確認だけ |
 
 - OBS の URL はターミナルに出ます（`OBS URL:` の行。普段は 8790）。
-- Ollama と irodori-TTS は裏で動き続けます。ログは `runtime/logs/` にあります。
+- Ollama は裏で動き続けます。Irodori-TTS を使う場合はそれも裏で動きます。ログは `runtime/logs/` にあります。
 - 声を OBS に乗せるには、`config.json` の `audio.playInBrowser` を `true` にして、ブラウザソースの「音声をOBSで制御する」を有効にしてください。`false` のままだと、声は Mac のスピーカーから直接鳴ります（`afplay`）。
 
 ### 設定
 
-`config.json` は Windows と同じものが使えます。起動スクリプトが次の2つを環境変数でボットに渡すので、書き換えは不要です。
+`config.json` は Windows と同じものが使えます。Irodori-TTS を使うときだけ、起動スクリプトが次の2つを環境変数でボットに渡すので、書き換えは不要です。
 
 | 環境変数 | 既定値 | 内容 |
 | --- | --- | --- |
 | `IRODORI_DIR` | `~/Irodori-TTS` | irodori-TTS の場所。`tts.gradio.appRoot` が空のときに使う |
 | `IRODORI_DEVICE` | `mps` | irodori-TTS のデバイス。`mps` のときは精度も `fp32` にする。CPUで動かすなら `cpu` |
+| `TTS_ENGINE` | （config の値） | `chibi` または `irodori-gradio` |
+| `CHIBI_VOICE` | （config の値） | `mio` または `yamato` |
 
-声が遅すぎるときは、`tts.gradio.numSteps` を `40` から `20` くらいに下げると速くなります（音質は少し落ちます）。
+Irodori-TTS で声が遅すぎるときは、`tts.gradio.numSteps` を `40` から `20` くらいに下げると速くなります（音質は少し落ちます）。
 
 ## OBS URL
 
@@ -408,6 +459,7 @@ TikTok LIVEは、わんコメを通さずこのアプリが直接つなぎます
 ## ライセンス
 
 - **ソースコード**（`src/`、`public/*.js`、`public/style.css`、`*.bat`、設定例、ドキュメント）は MIT ライセンスです。自由に使えます。
+- **chibi-tts / chibi-runtime** と、そのモデル（`simulacra-inc/chibi-tts`、`simulacra-inc/chibi-yomi`）は Apache License 2.0 です。
 - **画像・キャラクターは対象外です。** キャラクター「どんぐりこ」のデザインと、`public/assets/` の立ち絵・表情・背景、`public/live2d/` のモデル一式は、作者（ワカメ / bluewakame）が権利を持ちます。**複製・改変・再配布・配信や動画での利用はできません。** 使いたい場合は連絡してください。
 - `public/vendor/` に置く外部ライブラリは、それぞれの提供元のライセンスに従います。Live2D Cubism Core は再配布できないため同梱していません。
 

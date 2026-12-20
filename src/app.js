@@ -10,6 +10,13 @@ import { findUnsafeReason, isDistress, DISTRESS_REPLY, SAFE_REPLY, SAFETY_PROMPT
 import { normalizeTikTokConfig, runTikTokLoop } from "./tiktok.js";
 import { isEnglishComment, joinSentences, parseLanguageRequest, toJapaneseReading } from "./language.js";
 import { isSongRequest, loadSongs, normalizeSongConfig, pickSong } from "./songs.js";
+import {
+  ensureChibiSpeaker,
+  inspectCachedModels,
+  isChibiEngine,
+  normalizeChibiVoice,
+  synthesizeChibiWav
+} from "./chibi-tts.js";
 
 const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 const CONFIG_PATH = join(ROOT, "config.json");
@@ -127,7 +134,13 @@ async function main() {
   state.speaker = config.bot.displayName;
 
   if (args.has("--prewarm")) {
+    if (isChibiEngine(config.tts?.engine)) await warmUpChibiTts(config);
     await prewarmTtsCache(config, { quiet: false });
+    return;
+  }
+
+  if (args.has("--tts-test")) {
+    await runTtsTest(config);
     return;
   }
 
@@ -258,6 +271,18 @@ function normalizeBotConfig(config) {
   config.server.port = config.server.port ?? 8787;
   if (process.env.PORT) {
     config.server.port = Number(process.env.PORT);
+  }
+  config.tts = config.tts ?? config.voicevox ?? {};
+  if (process.env.TTS_ENGINE) config.tts.engine = process.env.TTS_ENGINE;
+  config.tts.engine = String(config.tts.engine ?? "chibi").toLowerCase();
+  config.tts.chibi = config.tts.chibi ?? {};
+  if (process.env.CHIBI_VOICE) config.tts.chibi.voice = process.env.CHIBI_VOICE;
+  if (isChibiEngine(config.tts.engine)) {
+    config.tts.chibi.voice = normalizeChibiVoice(config.tts.chibi.voice ?? config.tts.voice ?? "mio");
+    config.tts.chibi.speed = Number(config.tts.chibi.speed ?? config.tts.speed ?? 1);
+    if (!Number.isFinite(config.tts.chibi.speed) || config.tts.chibi.speed < 0.5 || config.tts.chibi.speed > 2) {
+      throw new Error(`tts.chibi.speed は 0.5〜2.0 です（指定: ${config.tts.chibi.speed}）`);
+    }
   }
   // Mac用の起動スクリプト（start-*.command）から渡される。
   // Windowsと同じ config.json のまま、Macでは irodori-TTS の場所とデバイスだけ差し替える。
@@ -1812,9 +1837,22 @@ function startSpeedBoosters(config) {
     wavPlayer.warm();
   }
   warmUpOllama(config).catch(() => {});
+  const ttsReady = isChibiEngine(config.tts?.engine)
+    ? warmUpChibiTts(config)
+    : Promise.resolve();
   if (config.systemOne.enabled && config.systemOne.prewarmAudio) {
-    prewarmTtsCache(config).catch((error) => console.warn(`即答用音声の準備に失敗しました: ${error.message}`));
+    ttsReady
+      .then(() => prewarmTtsCache(config))
+      .catch((error) => console.warn(`即答用音声の準備に失敗しました: ${error.message}`));
+  } else {
+    ttsReady.catch((error) => console.warn(`[chibi-tts] 事前読み込みに失敗しました: ${error.message}`));
   }
+}
+
+async function warmUpChibiTts(config) {
+  const started = performance.now();
+  await ensureChibiSpeaker(ROOT, config.tts);
+  console.log(`[chibi-tts] モデルの準備ができたよ (${Math.round(performance.now() - started)}ms, 声: ${config.tts.chibi.voice})`);
 }
 
 // 起動直後にモデルをメモリへ載せ、共通のプロンプト部分を計算済みにしておく（初回コメントの待ち時間を消す）。
@@ -2208,6 +2246,86 @@ async function runLanguageTest(config) {
     }
     console.log(`\n${sample}  [${language ?? "日本語"}]\n  返事: ${reply}\n  読み: ${sanitizeTtsText(reply)}`);
   }
+}
+
+async function runTtsTest(config) {
+  const engine = config.tts?.engine ?? "chibi";
+  console.log(`[tts-test] engine=${engine}`);
+  if (isChibiEngine(engine)) {
+    console.log(`[tts-test] voice=${config.tts.chibi.voice} speed=${config.tts.chibi.speed}`);
+    await warmUpChibiTts(config);
+    const cache = await inspectCachedModels(ROOT, config.tts);
+    for (const file of cache.files) {
+      console.log(`[tts-test] cache ${file.exists ? "ok" : "missing"} ${file.bytes} ${file.path}`);
+    }
+  }
+
+  const voices = isChibiEngine(engine) ? ["mio", "yamato"] : [null];
+  const originalVoice = config.tts?.chibi?.voice;
+  const outDir = join(RUNTIME_DIR, "tts-test");
+  await mkdir(outDir, { recursive: true });
+
+  for (const voice of voices) {
+    if (voice) config.tts.chibi.voice = voice;
+    const text = "こんにちは。どんぐりこだよ。今日はいい天気だね。";
+    const wavPath = join(outDir, `${engine}-${voice ?? "default"}.wav`);
+    const started = performance.now();
+    await synthesizeVoice(config, text, wavPath);
+    const elapsed = Math.round(performance.now() - started);
+    const wav = await inspectWavFile(wavPath);
+    const lipSync = await readWavLipSync(wavPath);
+    if (!wav.ok) throw new Error(`WAVが不正です (${voice ?? engine}): ${wav.reason}`);
+    if (!lipSync.durationMs || lipSync.envelope.length === 0) {
+      throw new Error(`リップシンク用の解析に失敗しました (${voice ?? engine})`);
+    }
+    console.log(
+      `[tts-test] ${voice ?? engine}: ${elapsed}ms, ${wav.sampleRate}Hz ${wav.bitsPerSample}bit `
+      + `${wav.channels}ch, ${wav.durationMs}ms, peak=${wav.peak}, lipSyncFrames=${lipSync.envelope.length}`
+    );
+  }
+
+  if (isChibiEngine(engine)) {
+    config.tts.chibi.voice = originalVoice;
+    const concurrent = await Promise.all([
+      synthesizeVoice(config, "同時に呼ばれても順番に話すよ。", join(outDir, "concurrent-a.wav")),
+      synthesizeVoice(config, "ふたつめの文もちゃんと作れるかな。", join(outDir, "concurrent-b.wav"))
+    ]);
+    for (const wavPath of concurrent) {
+      const wav = await inspectWavFile(wavPath);
+      if (!wav.ok) throw new Error(`同時合成のWAVが不正です: ${wav.reason}`);
+    }
+    console.log("[tts-test] concurrent synthesis ok");
+  }
+
+  console.log("[tts-test] completed");
+}
+
+async function inspectWavFile(wavPath) {
+  const buf = await readFile(wavPath);
+  if (buf.length < 44 || buf.toString("ascii", 0, 4) !== "RIFF" || buf.toString("ascii", 8, 12) !== "WAVE") {
+    return { ok: false, reason: "RIFF/WAVE header missing" };
+  }
+  const channels = buf.readUInt16LE(22);
+  const sampleRate = buf.readUInt32LE(24);
+  const bitsPerSample = buf.readUInt16LE(34);
+  const dataSize = buf.readUInt32LE(40);
+  if (bitsPerSample !== 16 || channels < 1 || !sampleRate || dataSize < 2) {
+    return { ok: false, reason: `unexpected format ${sampleRate}Hz ${bitsPerSample}bit ${channels}ch data=${dataSize}` };
+  }
+  let peak = 0;
+  const samples = Math.min(Math.floor(dataSize / 2), Math.floor((buf.length - 44) / 2));
+  for (let i = 0; i < samples; i += 1) {
+    peak = Math.max(peak, Math.abs(buf.readInt16LE(44 + i * 2)));
+  }
+  if (peak < 200) return { ok: false, reason: `audio is too quiet (peak=${peak})` };
+  return {
+    ok: true,
+    channels,
+    sampleRate,
+    bitsPerSample,
+    durationMs: Math.round((dataSize / (sampleRate * channels * 2)) * 1000),
+    peak
+  };
 }
 
 function runPolicyTest(config) {
@@ -2714,7 +2832,10 @@ function removeRepetitivePhrases(text) {
 async function synthesizeVoice(config, text, outPath = join(RUNTIME_DIR, "last.wav")) {
   const tts = config.tts ?? config.voicevox;
   const speechText = sanitizeTtsText(text);
-  const engine = (tts.engine ?? "aivis").toLowerCase();
+  const engine = (tts.engine ?? "chibi").toLowerCase();
+  if (isChibiEngine(engine)) {
+    return synthesizeChibiWav(ROOT, tts, speechText, outPath);
+  }
   if (["irodori-gradio", "irodori_gradio", "irodori-voicedesign"].includes(engine)) {
     return synthesizeIrodoriGradioVoice(tts, speechText, outPath);
   }

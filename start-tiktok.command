@@ -12,8 +12,8 @@ fi
 echo "[2/4] Ollama を確認しています..."
 start_ollama
 
-echo "[3/4] irodori-TTS を確認しています..."
-start_irodori
+echo "[3/4] 音声エンジンを確認しています..."
+start_tts
 
 echo "[4/4] 配信ボットを起動します（TikTokのみ）..."
 run_bot --tiktok-only
