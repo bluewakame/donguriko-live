@@ -21,15 +21,17 @@ if errorlevel 1 (
 echo [1/4] Checking Node.js...
 where node >nul 2>nul
 if errorlevel 1 (
-  echo Node.js was not found. Please install Node.js 20 or newer.
+  echo Node.js was not found. Please install Node.js 20 or newer. chibi-tts needs Node.js 22 or newer.
   pause
   exit /b 1
 )
-if not exist "node_modules\tiktok-live-connector" (
-  echo Installing Node.js packages for TikTok...
-  call npm install --no-audit --no-fund
-  if errorlevel 1 echo npm install failed. TikTok comments will not work until it succeeds.
+call :ReadTtsEngine
+call :CheckNodeForTts
+if errorlevel 1 (
+  pause
+  exit /b 1
 )
+call :EnsureNodePackages
 
 echo [2/4] Checking Ollama...
 call :RestartOllamaForModelPath
@@ -40,18 +42,22 @@ call :EnsureOllamaModel
 call :RepairOllamaModelIfNeeded
 if errorlevel 1 echo %OLLAMA_MODEL% still failed to load. Replies may not work until the model is repaired manually.
 
-echo [3/4] Checking irodori-TTS Server...
-call :CheckHttp "http://127.0.0.1:7861/config" 3
-if errorlevel 1 (
-  call :StartIrodori
-  call :WaitHttp "http://127.0.0.1:7861/config" 8 "irodori-TTS Gradio"
-  if errorlevel 1 echo irodori-TTS is still starting. The live screen will open anyway.
+echo [3/4] Checking TTS engine...
+call :NeedsChibi
+if not errorlevel 1 (
+  echo Using chibi-tts. irodori-TTS is not started. First run downloads about 10MB of models.
 ) else (
-  echo irodori-TTS Gradio is already running.
+  call :CheckHttp "http://127.0.0.1:7861/config" 3
+  if errorlevel 1 (
+    call :StartIrodori
+    call :WaitHttp "http://127.0.0.1:7861/config" 8 "irodori-TTS Gradio"
+    if errorlevel 1 echo irodori-TTS is still starting. The live screen will open anyway.
+  ) else (
+    echo irodori-TTS Gradio is already running.
+  )
+  call :CheckIrodoriApi
+  if errorlevel 1 echo irodori-TTS is not fully ready yet. Voice may start working after it finishes loading.
 )
-
-call :CheckIrodoriApi
-if errorlevel 1 echo irodori-TTS is not fully ready yet. Voice may start working after it finishes loading.
 
 echo [4/4] Starting live bot (TikTok only)...
 call :FindFreeUiPort 8790 8899
@@ -67,6 +73,39 @@ node src/app.js --tiktok-only
 echo.
 echo Live bot stopped.
 pause
+exit /b 0
+
+:ReadTtsEngine
+set "TTS_ENGINE=chibi"
+for /f "usebackq delims=" %%I in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$file = if (Test-Path 'config.json') { 'config.json' } else { 'config.example.json' }; if (-not (Test-Path $file)) { 'chibi'; exit 0 }; $c = Get-Content -Raw -Encoding UTF8 $file | ConvertFrom-Json; if ($env:TTS_ENGINE) { $env:TTS_ENGINE } elseif ($c.tts -and $c.tts.engine) { [string]$c.tts.engine } else { 'chibi' }"`) do set "TTS_ENGINE=%%I"
+exit /b 0
+
+:NeedsChibi
+if /I "%TTS_ENGINE%"=="chibi" exit /b 0
+if /I "%TTS_ENGINE%"=="chibi-tts" exit /b 0
+if /I "%TTS_ENGINE%"=="chibi_tts" exit /b 0
+exit /b 1
+
+:CheckNodeForTts
+call :NeedsChibi
+if errorlevel 1 exit /b 0
+node -e "process.exit(Number(process.versions.node.split('.')[0]) >= 22 ? 0 : 1)"
+if errorlevel 1 (
+  echo chibi-tts needs Node.js 22 or newer. Install Node.js 22+, or set tts.engine to irodori-gradio.
+  exit /b 1
+)
+exit /b 0
+
+:EnsureNodePackages
+set "NEED_INSTALL=0"
+if not exist "node_modules\tiktok-live-connector" set "NEED_INSTALL=1"
+call :NeedsChibi
+if not errorlevel 1 if not exist "node_modules\chibi-runtime" set "NEED_INSTALL=1"
+if "%NEED_INSTALL%"=="1" (
+  echo Installing Node.js packages...
+  call npm install --no-audit --no-fund
+  if errorlevel 1 echo npm install failed. TikTok comments or chibi-tts may not work until it succeeds.
+)
 exit /b 0
 
 :ResolveOllamaExe

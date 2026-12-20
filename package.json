@@ -7,12 +7,14 @@
     "start": "node src/app.js",
     "auth": "node src/app.js --auth-only",
     "test:local": "node src/app.js --local-test",
-    "prewarm": "node src/app.js --prewarm"
+    "prewarm": "node src/app.js --prewarm",
+    "test:tts": "node src/app.js --tts-test"
   },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
+    "chibi-runtime": "^0.2.0",
     "tiktok-live-connector": "^2.5.0"
   }
 }

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Mac用の起動スクリプト（start-*.command）から読み込む共通処理。
-# Windowsの start-*.bat と同じ順番で、Ollama・irodori-TTS・わんコメを確認して、
+# Windowsの start-*.bat と同じ順番で、Ollama・音声エンジン・わんコメを確認して、
 # 起動していなければ起動してから配信ボットを動かす。
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -71,18 +71,44 @@ config_value() {
   ' "$1"
 }
 
+tts_engine() {
+  if [ -n "${TTS_ENGINE:-}" ]; then
+    printf '%s\n' "$TTS_ENGINE"
+    return
+  fi
+  local engine
+  engine="$(config_value tts.engine)"
+  printf '%s\n' "${engine:-chibi}"
+}
+
+needs_chibi() {
+  case "$(tts_engine | tr '[:upper:]' '[:lower:]')" in
+    chibi|chibi-tts|chibi_tts) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 check_node() {
   if ! command -v node >/dev/null 2>&1; then
-    echo "Node.js が見つかりません。Node.js 20 以上を入れてください。"
+    echo "Node.js が見つかりません。Node.js 20 以上を入れてください。chibi-tts を使う場合は 22 以上です。"
     return 1
   fi
   if [ ! -f config.json ]; then
     echo "config.json がないので、config.example.json からコピーしました。"
     cp config.example.json config.json
   fi
-  if [ ! -d node_modules/tiktok-live-connector ]; then
+  if needs_chibi; then
+    local major
+    major="$(node -p "process.versions.node.split('.')[0]")"
+    if [ "$major" -lt 22 ]; then
+      echo "chibi-tts には Node.js 22 以上が必要です（今: $(node -v)）。"
+      echo "Irodori-TTS に戻す場合は config.json の tts.engine を irodori-gradio にしてください。"
+      return 1
+    fi
+  fi
+  if [ ! -d node_modules/tiktok-live-connector ] || { needs_chibi && [ ! -d node_modules/chibi-runtime ]; }; then
     echo "Node.js のパッケージを入れます..."
-    npm install --no-audit --no-fund || echo "npm install に失敗しました。TikTok のコメントは届きません。"
+    npm install --no-audit --no-fund || echo "npm install に失敗しました。TikTok のコメントや chibi-tts が使えないことがあります。"
   fi
 }
 
@@ -127,6 +153,15 @@ start_ollama() {
   else
     echo "$model を読み込めませんでした。返事が出ないかもしれません。"
   fi
+}
+
+start_tts() {
+  if needs_chibi; then
+    echo "音声エンジンは chibi-tts です。irodori-TTS は起動しません。"
+    echo "初回はモデル約10MBをダウンロードし、runtime/chibi-models/ に保存します。"
+    return 0
+  fi
+  start_irodori
 }
 
 start_irodori() {
